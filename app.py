@@ -1,170 +1,168 @@
-"""
-Text Rewriter Application
-A Flask-based web app for rewriting text using Ollama with optional style corpus.
-"""
+"""Flask web app for the Rewriter."""
 
-import os
-import json
-from pathlib import Path
-from flask import Flask, render_template, request, jsonify
-import requests
+from __future__ import annotations
+
+from dataclasses import asdict
+from flask import Flask, Response, jsonify, render_template, request, stream_with_context
+
+import core
 
 app = Flask(__name__)
-app.config['MAX_CONTENT_LENGTH'] = 50 * 1024 * 1024  # 50MB max file size
-
-OLLAMA_API_URL = "http://localhost:11434/api/generate"
-DEFAULT_MODEL = "llama3.2"  # You can change this to any model you have pulled
+app.config["MAX_CONTENT_LENGTH"] = 100 * 1024 * 1024  # 100MB upload cap
 
 
-def check_ollama_available():
-    """Check if Ollama service is running."""
-    try:
-        response = requests.get("http://localhost:11434/api/tags", timeout=2)
-        return response.status_code == 200
-    except:
-        return False
-
-
-def read_corpus_files(corpus_path):
-    """Read all text files from the corpus directory."""
-    if not corpus_path or not os.path.isdir(corpus_path):
-        return None
-
-    corpus_texts = []
-    supported_extensions = {'.txt', '.md', '.text'}
-
-    for file_path in Path(corpus_path).rglob('*'):
-        if file_path.is_file() and file_path.suffix.lower() in supported_extensions:
-            try:
-                with open(file_path, 'r', encoding='utf-8') as f:
-                    content = f.read().strip()
-                    if content:
-                        corpus_texts.append(content)
-            except Exception as e:
-                print(f"Error reading {file_path}: {e}")
-
-    return corpus_texts if corpus_texts else None
-
-
-def build_rewrite_prompt(original_text, custom_prompt, corpus_texts=None):
-    """Build the complete prompt for the LLM."""
-    prompt_parts = []
-
-    if corpus_texts:
-        # Few-shot learning approach with corpus examples
-        prompt_parts.append("You are a text rewriter. Below are examples of the target writing style:\n")
-
-        # Include up to 3 examples to avoid token limits
-        for i, example in enumerate(corpus_texts[:3], 1):
-            # Truncate very long examples
-            example_text = example[:1000] + "..." if len(example) > 1000 else example
-            prompt_parts.append(f"EXAMPLE {i}:\n{example_text}\n")
-
-        prompt_parts.append("\nNow, rewrite the following text in the same style as the examples above.")
-        if custom_prompt:
-            prompt_parts.append(f" Additional instructions: {custom_prompt}")
-        prompt_parts.append(f"\n\nORIGINAL TEXT:\n{original_text}\n\nREWRITTEN TEXT:")
-    else:
-        # Simple rewrite with just custom instructions
-        if custom_prompt:
-            prompt_parts.append(f"{custom_prompt}\n\n")
-        prompt_parts.append(f"ORIGINAL TEXT:\n{original_text}\n\nREWRITTEN TEXT:")
-
-    return "".join(prompt_parts)
-
-
-def call_ollama(prompt, model=DEFAULT_MODEL):
-    """Call Ollama API to generate rewritten text."""
-    try:
-        payload = {
-            "model": model,
-            "prompt": prompt,
-            "stream": False,
-            "options": {
-                "temperature": 0.7,
-                "top_p": 0.9
-            }
-        }
-
-        response = requests.post(OLLAMA_API_URL, json=payload, timeout=120)
-        response.raise_for_status()
-
-        result = response.json()
-        return result.get('response', '').strip()
-
-    except requests.exceptions.Timeout:
-        raise Exception("Request to Ollama timed out. The text might be too long.")
-    except requests.exceptions.RequestException as e:
-        raise Exception(f"Error calling Ollama: {str(e)}")
-
-
-@app.route('/')
+@app.route("/")
 def index():
-    """Render the main page."""
-    return render_template('index.html')
+    return render_template("index.html")
 
 
-@app.route('/api/check-ollama', methods=['GET'])
-def check_ollama():
-    """Check if Ollama is available."""
-    is_available = check_ollama_available()
-    return jsonify({'available': is_available})
+@app.route("/api/models")
+def api_models():
+    models = [asdict(m) for m in core.list_models()]
+    return jsonify({
+        "models": models,
+        "cloud_status": core.cloud_provider_status(),
+    })
 
 
-@app.route('/api/models', methods=['GET'])
-def get_models():
-    """Get list of available Ollama models."""
+@app.route("/api/preview", methods=["POST"])
+def api_preview():
+    """Show how the input will be chunked, without calling the LLM."""
+    data = request.get_json(force=True) or {}
+    text = (data.get("text") or "").strip()
+    model_id = data.get("model_id") or ""
+    preserve = bool(data.get("preserve_quotes"))
+
+    model = core.find_model(model_id)
+    if not text:
+        return jsonify({"error": "No text provided"}), 400
+    if not model:
+        return jsonify({"error": f"Unknown model: {model_id}"}), 400
+
+    working = text
+    quote_count = 0
+    if preserve:
+        mask = core.mask_quotes(text)
+        working = mask.masked_text
+        quote_count = len(mask.quotes)
+
+    budget = core.chunk_budget_chars(model.context)
+    chunks = core.chunk_text(working, budget)
+    return jsonify({
+        "chunk_count": len(chunks),
+        "chunk_char_budget": budget,
+        "input_chars": len(text),
+        "input_tokens_estimate": core.estimate_tokens(text),
+        "preserved_quotes": quote_count,
+        "model": asdict(model),
+    })
+
+
+def _parse_options(data: dict) -> tuple[core.ModelInfo | None, core.RewriteOptions, str, str | None]:
+    text = (data.get("text") or "").strip()
+    model_id = data.get("model_id") or ""
+    options = core.RewriteOptions(
+        target_style=(data.get("target_style") or "").strip(),
+        reduce_length=bool(data.get("reduce_length")),
+        target_reduction_pct=int(data.get("target_reduction_pct") or 30),
+        preserve_quotes=bool(data.get("preserve_quotes")),
+    )
+    model = core.find_model(model_id)
+    error = None
+    if not text:
+        error = "No text provided"
+    elif not model:
+        error = f"Unknown model: {model_id}"
+    elif not model.is_local and not model.available:
+        error = f"{model.label} is unavailable — set the API key (see CLOUD_SETUP.md)."
+    return model, options, text, error
+
+
+@app.route("/api/rewrite", methods=["POST"])
+def api_rewrite():
+    data = request.get_json(force=True) or {}
+    model, options, text, error = _parse_options(data)
+    if error:
+        return jsonify({"error": error}), 400
+
     try:
-        response = requests.get("http://localhost:11434/api/tags", timeout=5)
-        response.raise_for_status()
-        models = response.json().get('models', [])
-        model_names = [model['name'] for model in models]
-        return jsonify({'models': model_names})
-    except:
-        return jsonify({'models': [DEFAULT_MODEL]})
+        final, results = core.rewrite(text, model, options)
+    except core.ProviderError as e:
+        return jsonify({"error": str(e)}), 502
+    except Exception as e:  # surface anything else cleanly
+        return jsonify({"error": f"Unexpected error: {e}"}), 500
+
+    return jsonify({
+        "rewritten_text": final,
+        "chunks": [asdict(r) for r in results],
+        "model": asdict(model),
+    })
 
 
-@app.route('/api/rewrite', methods=['POST'])
-def rewrite_text():
-    """Handle text rewriting request."""
-    try:
-        data = request.json
+@app.route("/api/rewrite/stream", methods=["POST"])
+def api_rewrite_stream():
+    """Server-Sent Events: emits a `chunk` event per processed chunk, then `done`."""
+    data = request.get_json(force=True) or {}
+    model, options, text, error = _parse_options(data)
+    if error:
+        return jsonify({"error": error}), 400
 
-        original_text = data.get('text', '').strip()
-        custom_prompt = data.get('prompt', '').strip()
-        corpus_path = data.get('corpus_path', '').strip()
-        model = data.get('model', DEFAULT_MODEL)
+    def generate():
+        pieces: list[str] = []
+        mask = core.mask_quotes(text) if options.preserve_quotes else None
+        working = mask.masked_text if mask else text
+        budget = core.chunk_budget_chars(model.context)
+        chunks = core.chunk_text(working, budget)
+        total = len(chunks)
 
-        if not original_text:
-            return jsonify({'error': 'No text provided'}), 400
-
-        # Read corpus if path provided
-        corpus_texts = None
-        if corpus_path:
-            corpus_texts = read_corpus_files(corpus_path)
-            if not corpus_texts:
-                return jsonify({'warning': 'No valid text files found in corpus directory'}), 400
-
-        # Build prompt and call Ollama
-        prompt = build_rewrite_prompt(original_text, custom_prompt, corpus_texts)
-        rewritten_text = call_ollama(prompt, model)
-
-        return jsonify({
-            'rewritten_text': rewritten_text,
-            'corpus_files_used': len(corpus_texts) if corpus_texts else 0
+        yield core.sse("start", {
+            "total": total,
+            "chunk_char_budget": budget,
+            "preserved_quotes": len(mask.quotes) if mask else 0,
+            "model": asdict(model),
         })
 
-    except Exception as e:
-        return jsonify({'error': str(e)}), 500
+        try:
+            for i, chunk in enumerate(chunks):
+                has_ph = bool(mask and core.QUOTE_PLACEHOLDER_RE.search(chunk))
+                prompt = core.build_prompt(
+                    chunk=chunk,
+                    target_style=options.target_style,
+                    reduce_length=options.reduce_length,
+                    target_reduction_pct=options.target_reduction_pct,
+                    has_placeholders=has_ph,
+                    is_continuation=(i > 0),
+                )
+                rewritten = core.call_model(model, prompt)
+                pieces.append(rewritten)
+                yield core.sse("chunk", {
+                    "index": i,
+                    "total": total,
+                    "rewritten": rewritten,
+                })
+        except core.ProviderError as e:
+            yield core.sse("error", {"message": str(e)})
+            return
+        except Exception as e:
+            yield core.sse("error", {"message": f"Unexpected error: {e}"})
+            return
+
+        final = "\n\n".join(p.strip() for p in pieces if p.strip())
+        if mask:
+            final = mask.restore(final)
+        yield core.sse("done", {"rewritten_text": final})
+
+    return Response(stream_with_context(generate()), mimetype="text/event-stream", headers={
+        "Cache-Control": "no-cache",
+        "X-Accel-Buffering": "no",
+    })
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     port = 5473
-    print(f"\n{'='*60}")
-    print(f"  Text Rewriter Application")
-    print(f"{'='*60}")
-    print(f"\n  Server running at: http://localhost:{port}")
-    print(f"\n  Press Ctrl+C to stop the server")
-    print(f"{'='*60}\n")
-
-    app.run(host='0.0.0.0', port=port, debug=False)
+    print(f"\n{'=' * 60}")
+    print("  Rewriter")
+    print(f"{'=' * 60}")
+    print(f"  Server running at: http://localhost:{port}")
+    print(f"{'=' * 60}\n")
+    app.run(host="0.0.0.0", port=port, debug=False, threaded=True)
