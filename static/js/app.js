@@ -18,7 +18,8 @@ const els = {
   modelSelect: $("model-select"),
   modelDetail: $("model-detail"),
   rewriteBtn: $("rewrite-btn"),
-  cancelBtn: $("cancel-btn"),
+  pauseBtn: $("pause-btn"),
+  resumeBtn: $("resume-btn"),
   progress: $("progress"),
   progressFill: $("progress-fill"),
   progressLabel: $("progress-label"),
@@ -32,6 +33,7 @@ const els = {
 let allModels = [];
 let currentRequest = null;
 let previewTimer = null;
+let isPaused = false;
 
 // ---------- helpers ----------
 
@@ -324,10 +326,18 @@ function parseSSE(raw) {
 
 function setRunning(running) {
   els.rewriteBtn.disabled = running;
-  els.cancelBtn.hidden = !running;
+  els.pauseBtn.hidden = !running;
+  els.resumeBtn.hidden = true;
   els.progress.hidden = !running && !els.progressLabel.textContent.startsWith("Done");
   els.modelSelect.disabled = running;
+  isPaused = false;
   if (running) els.progress.hidden = false;
+}
+
+function setPaused() {
+  isPaused = true;
+  els.pauseBtn.hidden = true;
+  els.resumeBtn.hidden = false;
 }
 
 function cancelRun() {
@@ -381,7 +391,14 @@ els.reducePct.addEventListener("input", () => {
 els.preserveQuotes.addEventListener("change", schedulePreview);
 
 els.rewriteBtn.addEventListener("click", runRewrite);
-els.cancelBtn.addEventListener("click", cancelRun);
+els.pauseBtn.addEventListener("click", () => {
+  if (currentRequest) {
+    currentRequest.abort();
+    setPaused();
+    els.progressLabel.textContent = "Paused.";
+  }
+});
+els.resumeBtn.addEventListener("click", runRewrite);
 
 els.copyOutput.addEventListener("click", async () => {
   try {

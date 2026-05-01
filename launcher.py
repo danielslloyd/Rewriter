@@ -63,12 +63,12 @@ def main():
         print("✓ Ollama is running\n")
 
     # Start the Flask app
-    print("Starting web server...")
+    print("Starting web server on http://localhost:5473...")
 
     # Open browser after a short delay
     def open_browser():
-        time.sleep(1.5)
-        print("Opening browser...")
+        time.sleep(2)
+        print("[INFO] Opening browser...")
         webbrowser.open("http://localhost:5473")
 
     import threading
@@ -78,12 +78,13 @@ def main():
     # Import and run the Flask app
     try:
         from app import app
+        print("[INFO] Server is running. Press Ctrl+C to stop.\n")
         app.run(host='0.0.0.0', port=5473, debug=False)
     except KeyboardInterrupt:
-        print("\n\nShutting down server...")
-        print("Goodbye!\n")
+        print("\n\n[INFO] Shutting down server...")
+        print("[INFO] Goodbye!\n")
     except Exception as e:
-        print(f"\n\nError: {e}")
+        print(f"\n\n[ERROR] {e}")
         input("\nPress Enter to exit...")
         sys.exit(1)
 
