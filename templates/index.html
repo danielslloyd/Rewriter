@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Rewriter</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}" />
+</head>
+<body>
+  <header class="topbar">
+    <h1>Rewriter</h1>
+    <div class="topbar__meta" id="status-meta">Loading models…</div>
+  </header>
+
+  <main class="layout">
+    <section class="pane pane--input">
+      <div class="pane__header">
+        <h2>Input</h2>
+        <div class="pane__actions">
+          <label class="file-button">
+            Upload .txt
+            <input type="file" id="file-input" accept=".txt,.md,.text,text/plain" hidden />
+          </label>
+          <button type="button" id="clear-input" class="ghost">Clear</button>
+        </div>
+      </div>
+      <textarea
+        id="input-text"
+        placeholder="Paste a text file of any length here, or click &quot;Upload .txt&quot;."
+        spellcheck="false"
+      ></textarea>
+      <div class="pane__footer">
+        <span id="input-stats">0 chars · ~0 tokens</span>
+        <span id="chunk-preview" class="muted"></span>
+      </div>
+    </section>
+
+    <section class="controls">
+      <div class="field">
+        <label for="target-style">Target voice / style / reading level</label>
+        <textarea
+          id="target-style"
+          rows="3"
+          placeholder="e.g. &quot;Casual blog post tone, 8th-grade reading level, second person.&quot;"
+        ></textarea>
+      </div>
+
+      <div class="field field--inline">
+        <label class="toggle">
+          <input type="checkbox" id="reduce-length" />
+          <span>Reduce length</span>
+        </label>
+        <div class="reduce-detail" id="reduce-detail" hidden>
+          <input type="range" id="reduce-pct" min="10" max="80" value="30" step="5" />
+          <span id="reduce-pct-label">30%</span>
+        </div>
+      </div>
+
+      <div class="field field--inline">
+        <label class="toggle">
+          <input type="checkbox" id="preserve-quotes" />
+          <span>Preserve quotations (rewrite narrative only)</span>
+        </label>
+      </div>
+
+      <div class="field">
+        <label for="model-select">Model</label>
+        <select id="model-select"></select>
+        <div class="muted small" id="model-detail"></div>
+      </div>
+
+      <button type="button" id="rewrite-btn" class="primary" disabled>Rewrite</button>
+      <button type="button" id="cancel-btn" class="ghost" hidden>Cancel</button>
+
+      <div id="progress" class="progress" hidden>
+        <div class="progress__bar"><div class="progress__fill" id="progress-fill"></div></div>
+        <div class="progress__label" id="progress-label">Starting…</div>
+      </div>
+
+      <div id="error" class="error" hidden></div>
+    </section>
+
+    <section class="pane pane--output">
+      <div class="pane__header">
+        <h2>Output</h2>
+        <div class="pane__actions">
+          <button type="button" id="copy-output" class="ghost" disabled>Copy</button>
+          <button type="button" id="download-output" class="ghost" disabled>Download</button>
+        </div>
+      </div>
+      <textarea
+        id="output-text"
+        placeholder="Rewritten text will appear here, chunk by chunk."
+        readonly
+      ></textarea>
+      <div class="pane__footer">
+        <span id="output-stats">0 chars</span>
+      </div>
+    </section>
+  </main>
+
+  <script src="{{ url_for('static', filename='js/app.js') }}"></script>
+</body>
+</html>
